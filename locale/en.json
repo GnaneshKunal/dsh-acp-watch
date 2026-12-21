@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "ACP session watch",
+    "description": "Shows a read-only live panel for sessions created by other DSH profiles, including ACP bridge sessions.",
+    "detail": "docs/DETAIL.md"
+  }
+}

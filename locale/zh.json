@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "ACP 会话监视",
+    "description": "以只读实时面板显示其他 DSH 配置创建的会话，包括 ACP 桥接会话。",
+    "detail": "docs/DETAIL.md"
+  }
+}
