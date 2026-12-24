@@ -1,8 +1,14 @@
 {
   "name": "dsh-acp-watch",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.1.1",
   "description": "Read-only live view of sessions from other DSH profiles, with a focus on ACP bridge sessions.",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GnaneshKunal/dsh-acp-watch.git"
+  },
   "type": "module",
   "main": "./index.js",
   "exports": {
@@ -27,7 +33,7 @@
     "check": "node --check index.js && node --check client.js && node --test test/*.test.js"
   },
   "engines": {
-    "dsh": "^0.3.0-rc.4"
+    "dsh": "^0.3.0-rc.4 || ^0.4.0-alpha.1"
   },
   "dsh": {
     "bundle": {
