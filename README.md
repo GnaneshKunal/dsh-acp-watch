@@ -16,7 +16,8 @@ a row to read its transcript.
 - Shows running, idle, finished, or unknown state, start time, last activity,
   origin, and the matched ACP child process.
 - Reads transcripts through `sessionQuery.readSession`. Pages can be loaded
-  earlier or reloaded when new activity arrives.
+  earlier. An open transcript refreshes automatically when new activity
+  arrives, and polls on a short cycle while the session is live.
 - Handles missing files, an unreachable bridge endpoint, corrupt projection
   metadata, and unmatched processes as warnings instead of errors.
 - Never writes to the session store and never reads the bridge token file.

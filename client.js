@@ -956,6 +956,8 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
       const [loadingLatest, setLoadingLatest] = useState(false)
       const requestId = useRef(0)
       const controller = useRef(null)
+      const latestRequestRef = useRef(null)
+      const detailStateRef = useRef(null)
       const loadedActivity = page.activityAt
       const hasNewActivity = Number.isFinite(session.lastActivityAt) && Number.isFinite(loadedActivity) && session.lastActivityAt > loadedActivity
 
@@ -971,7 +973,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
         const local = new AbortController()
         controller.current = local
         if (mode === 'older') setLoadingEarlier(true)
-        else setLoadingLatest(true)
+        else if (mode === 'latest') setLoadingLatest(true)
         try {
           const response = await fetch(transcriptUrl(before), {
             method: 'GET',
@@ -983,6 +985,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
           const data = await response.json()
           if (!response.ok) throw new Error(data?.error?.message || ('HTTP ' + response.status))
           if (id !== requestId.current) return
+          const freshActivityAt = data.session?.lastActivityAt ?? session.lastActivityAt ?? data.readAt
           if (mode === 'older') {
             setPage(current => ({
               ...current,
@@ -993,7 +996,44 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
               hasEarlier: data.hasEarlier,
               nextBefore: data.nextBefore,
               start: data.start,
+              end: current.end ?? data.end,
             }))
+          } else if (mode === 'auto') {
+            // Silent refresh: merge the fresh latest page over what is shown.
+            // Entries keep their transcript position, so entries loaded with
+            // Load earlier stay in place and only new tail entries append.
+            setPage(current => {
+              const fresh = {
+                phase: 'ready',
+                entries: data.entries,
+                total: data.total,
+                totalEvents: data.totalEvents,
+                hasEarlier: data.hasEarlier,
+                nextBefore: data.nextBefore,
+                start: data.start,
+                end: data.end,
+                activityAt: freshActivityAt,
+              }
+              if (current.phase !== 'ready' || !Array.isArray(current.entries) || current.entries.length === 0 || !Number.isFinite(current.start)) {
+                return fresh
+              }
+              const currentEnd = Number.isFinite(current.end) ? current.end : current.start + current.entries.length
+              // More than a page of new entries arrived since the last load.
+              // The shown window no longer joins up, so take the latest page.
+              if (data.start > currentEnd) return fresh
+              const byPosition = new Map()
+              current.entries.forEach((entry, index) => byPosition.set(current.start + index, entry))
+              data.entries.forEach((entry, index) => byPosition.set(data.start + index, entry))
+              const positions = [...byPosition.keys()].sort((left, right) => left - right)
+              const mergedStart = positions.length > 0 ? positions[0] : data.start
+              return {
+                ...fresh,
+                entries: positions.map(position => byPosition.get(position)),
+                start: mergedStart,
+                hasEarlier: mergedStart > 0,
+                nextBefore: mergedStart > 0 ? mergedStart : null,
+              }
+            })
           } else {
             setPage({
               phase: 'ready',
@@ -1003,12 +1043,16 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
               hasEarlier: data.hasEarlier,
               nextBefore: data.nextBefore,
               start: data.start,
-              activityAt: session.lastActivityAt,
+              end: data.end,
+              activityAt: freshActivityAt,
             })
           }
           setError(null)
         } catch (failure) {
           if (local.signal.aborted || id !== requestId.current) return
+          // A failed silent refresh keeps the shown entries. The next
+          // activity change or poll retries the fetch.
+          if (mode === 'auto') return
           setError(failure?.message || String(failure))
           setPage(current => ({ ...current, phase: current.entries.length > 0 ? 'ready' : 'error' }))
         } finally {
@@ -1027,8 +1071,40 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
           requestId.current += 1
           if (controller.current) controller.current.abort()
         }
-        // Each session gets a fresh transcript. Changes to the same session use its New activity action.
+        // Each session gets a fresh transcript on open. Later activity for
+        // the same session auto-refreshes in the effects below.
         // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [session.id])
+
+      useEffect(() => {
+        latestRequestRef.current = requestTranscript
+        detailStateRef.current = {
+          phase: page.phase,
+          loadingLatest,
+          loadingEarlier,
+          isLive: Boolean(session.live || session.turnOpen || session.state === 'running'),
+        }
+      })
+
+      // The snapshot poll updates session.lastActivityAt about every 1.5s.
+      // When it passes the activity time of the loaded transcript, refresh
+      // silently instead of asking the user to reload.
+      useEffect(() => {
+        if (!hasNewActivity || page.phase !== 'ready' || loadingLatest || loadingEarlier) return
+        void requestTranscript(null, 'auto')
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [session.lastActivityAt])
+
+      // Fallback poll for live sessions whose snapshot activity time lags
+      // the session log, so a running transcript still stays current.
+      useEffect(() => {
+        const timer = setInterval(() => {
+          if (document.hidden) return
+          const state = detailStateRef.current
+          if (!state || !state.isLive || state.phase !== 'ready' || state.loadingLatest || state.loadingEarlier) return
+          if (typeof latestRequestRef.current === 'function') void latestRequestRef.current(null, 'auto')
+        }, 3000)
+        return () => clearInterval(timer)
       }, [session.id])
 
       function processLabel() {
@@ -1070,19 +1146,6 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
           ),
         ),
         session.stale ? h('div', { style: { marginTop: '12px' } }, h(Banner, { tone: 'warn' }, t('detail.unknownNote'))) : null,
-        hasNewActivity
-          ? h(
-              'div',
-              { className: 'aw-banner', role: 'status' },
-              h('span', { className: 'aw-banner-icon', 'aria-hidden': true }, '●'),
-              h('span', null, t('transcript.newActivity') + ' '),
-              h(
-                'button',
-                { type: 'button', className: 'aw-link', onClick: () => void requestTranscript(null, 'latest') },
-                t('transcript.reload'),
-              ),
-            )
-          : null,
         h(
           'section',
           { className: 'aw-detail-summary', 'aria-label': t('detail.details') },

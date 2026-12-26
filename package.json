@@ -1,6 +1,6 @@
 {
   "name": "dsh-acp-watch",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Read-only live view of sessions from other DSH profiles, with a focus on ACP bridge sessions.",
   "publishConfig": {
     "access": "public"
