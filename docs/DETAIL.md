@@ -6,7 +6,8 @@ row shows the session title, workspace, origin, liveness, session start time,
 last activity, and a matching ACP child process when one exists.
 
 Open **ACP sessions** at the sidebar foot. Choose a row to read its transcript.
-The panel reads the session log through DSH's session query service. It never
+Search matches titles, ids, workspaces and, on DSH 0.4.0-alpha.2 and later,
+transcript text. The panel reads the session log through DSH's session query service. It never
 edits, renames, archives, or deletes a session.
 
 ## State labels
@@ -36,16 +37,18 @@ ACP session watch reads:
   `sessionQuery` services;
 - the bridge status endpoint at `http://127.0.0.1:8893/status.json`;
 - the bridge log at `~/.dsh/state/acp-bridge/shim.log`;
+- DSH's full-text session index, through the optional `sessionSearch` service;
 - each watched session's projection-cache title and turn flag.
 
-It does not read the bridge token file. Both HTTP routes use the normal GUI
+It does not read the bridge token file. All HTTP routes use the normal GUI
 authentication requirement.
 
 ## Limits
 
-- The plugin does not insert external sessions into the native session tree or
-  sidebar search. That ingestion extension point is not available in this DSH
-  release. ACP session watch is a separate panel.
+- The plugin does not insert external sessions into the native session tree.
+  ACP session watch is a separate panel.
+- Transcript search does not cover tool results unless the DSH search index is
+  configured to include them.
 - It summarizes message, reasoning, tool-call, and tool-result entries. Images
   and files appear as text placeholders.
 - Transcript text is capped per entry. A long entry shows a truncation note.

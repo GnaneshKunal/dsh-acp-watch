@@ -43,7 +43,11 @@ window.__ModuleLoader__.load({
         'originHelp.gui': 'Live in this GUI process',
         'originHelp.other': 'Stored without a live match',
         'search.label': 'Search sessions',
-        'search.placeholder': 'Search title, id, or workspace',
+        'search.placeholder': 'Search titles, ids, and transcripts',
+        'search.searching': 'Searching transcripts…',
+        'search.indexing': 'Transcript index is still building. Results may be incomplete.',
+        'search.more': 'Showing the best transcript matches. Refine the search to see others.',
+        'search.failed': 'Transcript search failed. Showing title, id, and workspace matches only.',
         'loading.sessions': 'Reading sessions…',
         'error.title': 'Could not load sessions',
         'error.body': 'The GUI could not reach the ACP watch host route.',
@@ -103,6 +107,7 @@ window.__ModuleLoader__.load({
         'role.toolCall': 'Tool call',
         'role.toolResult': 'Tool result',
         'role.attachment': 'Attachment',
+        'role.context': 'Injected context',
         'badge.error': 'Error',
         'badge.live': 'Live',
       },
@@ -139,7 +144,11 @@ window.__ModuleLoader__.load({
         'originHelp.gui': '当前 GUI 进程中的活动会话',
         'originHelp.other': '没有活动匹配的已存储会话',
         'search.label': '搜索会话',
-        'search.placeholder': '搜索标题、ID 或工作区',
+        'search.placeholder': '搜索标题、ID 和会话内容',
+        'search.searching': '正在搜索会话内容…',
+        'search.indexing': '会话内容索引仍在构建，结果可能不完整。',
+        'search.more': '仅显示最相关的内容匹配。请细化搜索以查看其他结果。',
+        'search.failed': '会话内容搜索失败，仅显示标题、ID 和工作区匹配。',
         'loading.sessions': '正在读取会话…',
         'error.title': '无法加载会话',
         'error.body': 'GUI 无法访问 ACP watch 宿主路由。',
@@ -199,6 +208,7 @@ window.__ModuleLoader__.load({
         'role.toolCall': '工具调用',
         'role.toolResult': '工具结果',
         'role.attachment': '附件',
+        'role.context': '注入的上下文',
         'badge.error': '错误',
         'badge.live': '活动',
       },
@@ -250,6 +260,8 @@ window.__ModuleLoader__.load({
 .aw-row-main { min-width:0; display:flex; flex-direction:column; gap:3px; }
 .aw-row-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; font-weight:560; }
 .aw-row-sub { display:flex; align-items:center; gap:7px; min-width:0; color:var(--dsw-alias-label-secondary); font-size:11px; }
+.aw-row-snippet { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dsw-alias-label-secondary); font-size:12px; }
+.aw-row-snippet mark { background:transparent; color:var(--dsw-alias-brand-primary); font-weight:600; }
 .aw-row-id { flex:0 0 auto; }
 .aw-id { padding:1px 5px; border-radius:4px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; overflow-wrap:anywhere; }
 .aw-row-activity, .aw-row-process { display:flex; flex-direction:column; gap:3px; min-width:0; color:var(--dsw-alias-label-secondary); font-size:11px; line-height:1.35; }
@@ -303,7 +315,7 @@ window.__ModuleLoader__.load({
 .aw-entry { margin:12px 0; padding:0 0 0 12px; border-left:2px solid var(--dsw-alias-border-l2); }
 .aw-entry--user { padding:10px 12px; border:1px solid var(--dsw-alias-border-l1); border-radius:10px; background:var(--dsw-alias-bg-layer-1); }
 .aw-entry--assistant { border-left-color:var(--dsw-alias-brand-primary); }
-.aw-entry--reasoning, .aw-entry--tool-call, .aw-entry--tool-result { border-left-color:var(--dsw-alias-border-l1); }
+.aw-entry--context, .aw-entry--reasoning, .aw-entry--tool-call, .aw-entry--tool-result { border-left-color:var(--dsw-alias-border-l1); }
 .aw-entry-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:5px; color:var(--dsw-alias-label-secondary); font-size:11px; font-weight:600; }
 .aw-entry-name { padding:1px 5px; border-radius:4px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
 .aw-entry-time { margin-left:auto; font-weight:400; }
@@ -576,7 +588,77 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
       )
     }
 
-    function SessionRow({ session, t, locale, now, onOpen }) {
+    /** Split a snippet into text and <mark> nodes from ascending [start, end) spans. */
+    function highlighted(snippet, spans) {
+      const nodes = []
+      let at = 0
+      for (const span of spans || []) {
+        if (span.start > at) nodes.push(snippet.slice(at, span.start))
+        nodes.push(h('mark', { key: span.start }, snippet.slice(span.start, span.end)))
+        at = span.end
+      }
+      if (at < snippet.length) nodes.push(snippet.slice(at))
+      return nodes
+    }
+
+    const NO_HITS = { query: '', phase: 'idle', byId: new Map(), hasMore: false, indexing: false }
+
+    /** Debounced full-text search. Re-queries for a while when the index is still building. */
+    function useTranscriptSearch(query) {
+      const [result, setResult] = useState(NO_HITS)
+      useEffect(() => {
+        // One character matches nearly every transcript.
+        if (query.length < 2) {
+          setResult(NO_HITS)
+          return undefined
+        }
+        const controller = new AbortController()
+        let timer = null
+        let retries = 15
+        async function run() {
+          try {
+            const response = await fetch(API + '/search?' + new URLSearchParams({ q: query }), {
+              headers: { accept: 'application/json' },
+              credentials: 'same-origin',
+              cache: 'no-store',
+              signal: controller.signal,
+            })
+            // A host still running an older plugin version has no search route.
+            if (response.status === 404) {
+              if (!controller.signal.aborted) setResult({ ...NO_HITS, query, phase: 'ready' })
+              return
+            }
+            const data = await response.json()
+            if (!response.ok) throw new Error(data?.error?.message || ('HTTP ' + response.status))
+            if (controller.signal.aborted) return
+            setResult({
+              query,
+              phase: 'ready',
+              byId: new Map(data.items.map(item => [item.id, item])),
+              hasMore: data.hasMore,
+              indexing: data.indexing,
+            })
+            if (data.indexing && retries-- > 0) timer = setTimeout(run, 2000)
+          } catch {
+            if (controller.signal.aborted) return
+            // A failed retry keeps the hits already shown for this query.
+            setResult(current => (current.query === query && current.phase === 'ready'
+              ? { ...current, indexing: false }
+              : { ...NO_HITS, query, phase: 'error' }))
+          }
+        }
+        timer = setTimeout(run, 250)
+        return () => {
+          clearTimeout(timer)
+          controller.abort()
+        }
+      }, [query])
+      if (query.length < 2) return NO_HITS
+      // Keep the previous hits until new ones arrive, so rows do not flicker while typing.
+      return result.query === query ? result : { ...result, phase: 'loading' }
+    }
+
+    function SessionRow({ session, hit, t, locale, now, onOpen }) {
       const title = session.title || t('row.untitled')
       const active = relativeTime(session.lastActivityAt, now, locale, t)
       const started = relativeTime(session.startedAt, now, locale, t)
@@ -595,6 +677,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
         t('row.active', { time: active }),
         t('row.started', { time: started }),
         processText,
+        ...(hit && hit.field !== 'title' ? [hit.snippet] : []),
       ].join(' · ')
       return h(
         'button',
@@ -610,6 +693,9 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
           'span',
           { className: 'aw-row-main' },
           h('span', { className: 'aw-row-title' }, title),
+          hit && hit.field !== 'title'
+            ? h('span', { className: 'aw-row-snippet' }, ...highlighted(hit.snippet, hit.highlights))
+            : null,
           h(
             'span',
             { className: 'aw-row-sub' },
@@ -634,11 +720,11 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
       )
     }
 
-    function sessionMatches(session, term, originFilter, workspaceFilter, statusFilter) {
+    function sessionMatches(session, term, hits, originFilter, workspaceFilter, statusFilter) {
       if (originFilter !== 'all' && session.origin !== originFilter) return false
       if (workspaceFilter !== 'all' && session.cwd !== workspaceFilter) return false
       if (statusFilter !== 'all' && session.state !== statusFilter) return false
-      if (!term) return true
+      if (!term || hits.has(session.id)) return true
       const haystack = [session.title, session.id, session.cwd, session.workspace].join(' ').toLowerCase()
       return haystack.includes(term)
     }
@@ -664,6 +750,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
       const [statusFilter, setStatusFilter] = useState('all')
       const [visibleLimit, setVisibleLimit] = useState(50)
       const now = Date.now()
+      const transcriptSearch = useTranscriptSearch(search.trim())
 
       useEffect(() => {
         setVisibleLimit(50)
@@ -694,7 +781,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
 
       const term = search.trim().toLowerCase()
       const allSessions = snapshot.sessions
-      const matched = allSessions.filter(session => sessionMatches(session, term, originFilter, workspaceFilter, statusFilter))
+      const matched = allSessions.filter(session => sessionMatches(session, term, transcriptSearch.byId, originFilter, workspaceFilter, statusFilter))
       const groups = []
       let remaining = visibleLimit
       let shown = 0
@@ -722,6 +809,15 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
         shown += 1
       }
       const hiddenCount = matched.length - shown
+      const searchNote = transcriptSearch.phase === 'loading'
+        ? t('search.searching')
+        : transcriptSearch.phase === 'error'
+          ? t('search.failed')
+          : transcriptSearch.indexing
+            ? t('search.indexing')
+            : transcriptSearch.hasMore
+              ? t('search.more')
+              : ''
       const filtersActive = Boolean(search.trim()) || originFilter !== 'all' || workspaceFilter !== 'all' || statusFilter !== 'all'
       const banners = snapshotBanners(snapshot, error, t)
       const summary = snapshot.summary || { running: 0, idle: 0, finished: 0, unknown: 0, total: 0 }
@@ -788,6 +884,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
                 type: 'search',
                 value: search,
                 placeholder: t('search.placeholder'),
+                maxLength: 500,
                 onChange: event => setSearch(event.target.value),
               }),
             ),
@@ -851,10 +948,11 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
             'div',
             { className: 'aw-filter-note', 'aria-live': 'polite' },
             h('span', null, t('list.matched', { shown: String(shown), total: String(matched.length) })),
+            searchNote ? h('span', null, searchNote) : null,
             statusFilter !== 'all' ? h('span', null, t('status.' + statusFilter)) : null,
           ),
           h('p', { className: 'aw-origin-legend' }, t('origin.legend')),
-          matched.length === 0
+          matched.length === 0 && transcriptSearch.phase !== 'loading'
             ? h(
                 'div',
                 { className: 'aw-empty' },
@@ -879,7 +977,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
                       'div',
                       { className: 'aw-rows' },
                       ...group.rows.map(session =>
-                        h(SessionRow, { key: session.id, session, t, locale, now, onOpen }),
+                        h(SessionRow, { key: session.id, session, hit: transcriptSearch.byId.get(session.id), t, locale, now, onOpen }),
                       ),
                     ),
                   ),
@@ -916,6 +1014,8 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
               ? t('role.reasoning')
               : entry.kind === 'attachment'
                 ? t('role.attachment')
+                : entry.kind === 'context'
+                  ? t('role.context')
                 : entry.kind === 'user'
                   ? t('role.user')
                   : t('role.assistant')
@@ -929,7 +1029,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
       )
       const body = h('pre', { className: 'aw-pre' }, entry.text)
       const truncated = entry.truncated ? h('p', { className: 'aw-truncated' }, t('transcript.truncated')) : null
-      if (entry.kind === 'reasoning' || entry.kind === 'tool-call' || entry.kind === 'tool-result') {
+      if (entry.kind === 'context' || entry.kind === 'reasoning' || entry.kind === 'tool-call' || entry.kind === 'tool-result') {
         return h(
           'details',
           { className: 'aw-entry aw-entry--' + entry.kind, 'data-kind': entry.kind },

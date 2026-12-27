@@ -3,9 +3,10 @@
  *
  * It reads the shared session store through the documented persistence and
  * query services, reads the bridge's loopback status endpoint and log, and
- * serves a read-only JSON view over two routes behind the normal GUI auth
+ * serves a read-only JSON view over three routes behind the normal GUI auth
  * policy. It never writes session state.
  */
+import { normalizeQuery, searchSessions } from './lib/search.js'
 import { AcpWatch } from './lib/watch.js'
 import { buildTranscriptPage } from './lib/transcript.js'
 
@@ -110,4 +111,27 @@ export function apply(ctx, rawConfig = {}) {
       }
     },
   }), 'acp-watch: transcript route')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: `${ROUTE_PREFIX}/search`,
+    auth: 'required',
+    resource: async request => {
+      const query = normalizeQuery(new URL(request.url).searchParams.get('q'))
+      if (query === undefined) {
+        return responseJson(errorBody('acp-watch/invalid-query', 'The search text is invalid.'), 400)
+      }
+      try {
+        await watch.ensureInitial()
+        const sessionIds = (watch.getSnapshot()?.sessions ?? []).map(session => session.id)
+        // Optional: DSH releases before 0.4.0-alpha.2 have no sessionSearch service.
+        const result = await searchSessions(ctx.get('sessionSearch'), { query, sessionIds, signal: request.signal })
+        watch.clearLogOnce('search')
+        return responseJson({ version: 1, ...result })
+      } catch (error) {
+        if (!request.signal.aborted) watch.logOnce('search', `transcript search failed (${error?.message ?? error})`)
+        return responseJson(errorBody('acp-watch/search-failed', 'Transcript search failed.'), 500)
+      }
+    },
+  }), 'acp-watch: search route')
 }
