@@ -608,36 +608,57 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
     }
 
     /**
-     * Mark a search match inside the full entry text. The index collapses
-     * whitespace in snippets, so the snippet is matched with flexible spaces.
-     * Returns the plain text when the match cannot be located.
+     * Find a search match inside the full entry text. The index stores NFC text
+     * with collapsed whitespace, so the snippet is matched with flexible spaces.
+     * Returns nodes with the match marked and how many snippet parts were found,
+     * or null when no highlighted part is in this entry.
      */
-    function markMatch(source, hit) {
-      const parts = []
+    function locateMatch(entryText, hit) {
+      const source = entryText.normalize('NFC')
+      let parts = []
       let at = 0
       for (const span of hit.highlights || []) {
         parts.push({ text: hit.snippet.slice(at, span.start) }, { text: hit.snippet.slice(span.start, span.end), mark: true })
         at = span.end
       }
-      if (parts.length === 0) return source
-      const pattern = list => new RegExp(list
-        .map(part => '(' + part.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+') + ')')
-        .join(''))
-      // The text before the first highlight tells repeated words apart. It can
-      // hold a tool name that the entry text lacks, so retry without it.
-      const before = { text: parts[0].text.replace(/^…/, '').trimStart() }
-      let used = [before, ...parts.slice(1)]
-      let match = pattern(used).exec(source)
-      if (!match) {
-        used = parts.slice(1)
-        match = pattern(used).exec(source)
+      if (parts.length === 0) return null
+      // The text before the first highlight tells repeated words apart.
+      parts[0].text = parts[0].text.replace(/^…/, '').trimStart()
+      // The snippet can begin with text this entry lacks, such as a tool name.
+      // Drop leading parts until the rest is found.
+      while (parts.length > 0) {
+        const match = new RegExp(parts
+          .map(part => '(' + part.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+') + ')')
+          .join('')).exec(source)
+        if (match) {
+          return {
+            found: parts.length,
+            nodes: [
+              source.slice(0, match.index),
+              ...parts.map((part, index) => (part.mark ? h('mark', { key: index }, match[index + 1]) : match[index + 1])),
+              source.slice(match.index + match[0].length),
+            ],
+          }
+        }
+        parts = parts.slice(parts[0].mark ? 2 : 1)
       }
-      if (!match) return source
-      return [
-        source.slice(0, match.index),
-        ...used.map((part, index) => (part.mark ? h('mark', { key: index }, match[index + 1]) : match[index + 1])),
-        source.slice(match.index + match[0].length),
-      ]
+      return null
+    }
+
+    /**
+     * Pick the entry to open for a search match. The index joins all text blocks
+     * of one message, while the transcript shows an entry for each block.
+     */
+    function findTarget(page, hit) {
+      const first = hit && page.targetId ? page.entries.find(entry => entry.id === page.targetId) : null
+      if (!first) return null
+      let best = { id: first.id, found: 0, nodes: null }
+      for (const entry of page.entries) {
+        if (entry.seq !== first.seq || entry.kind !== first.kind) continue
+        const located = locateMatch(entry.text, hit)
+        if (located && located.found > best.found) best = { id: entry.id, ...located }
+      }
+      return best
     }
 
     const NO_HITS = { query: '', phase: 'idle', byId: new Map(), hasMore: false, indexing: false }
@@ -1042,8 +1063,8 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
       )
     }
 
-    /** `match` and `targetRef` are set only on the entry a search result opened. */
-    function TranscriptEntry({ entry, match, targetRef, t, locale }) {
+    /** `target` and `targetRef` are set only on the entry a search result opened. */
+    function TranscriptEntry({ entry, target, targetRef, t, locale }) {
       const time = entry.time ? absoluteTime(entry.time, locale) : ''
       const label =
         entry.kind === 'tool-call'
@@ -1067,14 +1088,14 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
         entry.isError ? h('span', { className: 'aw-entry-error' }, t('badge.error')) : null,
         time ? h('span', { className: 'aw-entry-time', title: time }, time) : null,
       )
-      const content = match ? markMatch(entry.text, match) : entry.text
-      const className = 'aw-entry aw-entry--' + entry.kind + (match ? ' aw-entry--target' : '')
+      const content = target?.nodes ?? entry.text
+      const className = 'aw-entry aw-entry--' + entry.kind + (target ? ' aw-entry--target' : '')
       const body = h('pre', { className: 'aw-pre' }, content)
       const truncated = entry.truncated ? h('p', { className: 'aw-truncated' }, t('transcript.truncated')) : null
       if (entry.kind === 'context' || entry.kind === 'reasoning' || entry.kind === 'tool-call' || entry.kind === 'tool-result') {
         return h(
           'details',
-          { className, 'data-kind': entry.kind, ref: targetRef, open: match ? true : undefined },
+          { className, 'data-kind': entry.kind, ref: targetRef, open: target ? true : undefined },
           h('summary', null, head),
           body,
           truncated,
@@ -1114,6 +1135,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
       const [loadingLatest, setLoadingLatest] = useState(false)
       const [loadingLater, setLoadingLater] = useState(false)
       const targetRef = useRef(null)
+      const endRef = useRef(null)
       const requestId = useRef(0)
       const controller = useRef(null)
       const latestRequestRef = useRef(null)
@@ -1138,7 +1160,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
         controller.current = local
         if (mode === 'older') setLoadingEarlier(true)
         else if (mode === 'later') setLoadingLater(true)
-        else if (mode === 'latest') setLoadingLatest(true)
+        else if (mode === 'latest' || mode === 'jump') setLoadingLatest(true)
         try {
           const response = await fetch(transcriptUrl(before, mode), {
             method: 'GET',
@@ -1213,6 +1235,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
               // Later entries exist below this page. Automatic refresh waits,
               // because it would replace what the reader is looking at.
               detached: data.end < data.total,
+              jumpedAt: mode === 'jump' ? data.readAt : null,
             })
           }
           setError(null)
@@ -1254,6 +1277,10 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
       }, [page.targetId])
 
       useEffect(() => {
+        if (page.jumpedAt) endRef.current?.scrollIntoView({ block: 'end' })
+      }, [page.jumpedAt])
+
+      useEffect(() => {
         latestRequestRef.current = requestTranscript
         detailStateRef.current = {
           phase: page.phase,
@@ -1293,6 +1320,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
 
       const hasOlder = page.hasEarlier && page.nextBefore !== null
       const pageCount = page.total || 0
+      const target = findTarget(page, match)
       return h(
         'div',
         { 'data-acp-watch': 'detail' },
@@ -1306,7 +1334,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
               type: 'button',
               className: 'aw-btn',
               disabled: loadingLatest,
-              onClick: () => void requestTranscript(null, 'latest'),
+              onClick: () => void requestTranscript(null, page.detached ? 'jump' : 'latest'),
             },
             loadingLatest ? t('page.refreshing') : page.detached ? t('transcript.jumpLatest') : t('page.refresh'),
           ),
@@ -1377,7 +1405,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
                 error ? h('p', { className: 'aw-statecard-detail' }, error) : null,
                 h(
                   'button',
-                  { type: 'button', className: 'aw-btn', onClick: () => void requestTranscript(null, 'latest') },
+                  { type: 'button', className: 'aw-btn', onClick: () => void requestTranscript(null, match ? 'match' : 'latest') },
                   t('transcript.tryAgain'),
                 ),
               )
@@ -1407,7 +1435,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
           page.entries.map(entry => h(TranscriptEntry, {
             key: entry.id,
             entry,
-            ...(match && entry.id === page.targetId ? { match, targetRef } : {}),
+            ...(target && entry.id === target.id ? { target, targetRef } : {}),
             t,
             locale,
           })),
@@ -1428,6 +1456,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
               )
             : null,
           loadingEarlier ? h('div', { className: 'aw-transcript-empty' }, h(Spinner), ' ', t('transcript.loading')) : null,
+          h('div', { ref: endRef }),
         ),
       )
     }

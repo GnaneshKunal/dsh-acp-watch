@@ -21,8 +21,9 @@ a row to read its transcript.
 - Searches transcript text on DSH 0.4.0-alpha.2 and later, through DSH's own
   full-text index (`ctx.sessionSearch`). Matching rows show a highlighted
   excerpt, and open the transcript at the matching message. Automatic refresh
-  waits there until you load the later entries or jump to the latest. On older releases, or when the index is disabled, the search box
-  matches title, id, and workspace only.
+  waits there until you load the later entries or jump to the latest. On older
+  releases, or when the index is disabled, the search box matches title, id,
+  and workspace only.
 - Labels context that DSH injects as user messages (instructions, runtime
   facts, notices) as **Injected context**, apart from what the user typed.
 - Handles missing files, an unreachable bridge endpoint, corrupt projection

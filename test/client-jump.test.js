@@ -12,6 +12,7 @@ const settle = async () => {
 async function openHit(t, hit, answer = page => page) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
   const requests = []
+  const state = { failing: false }
   const session = { id: 'aaa', title: 'Alpha', origin: 'bridge', cwd: '/w', workspace: 'w', state: 'running', live: true, startedAt: 1, lastActivityAt: 1 }
   const panel = await mountPanel(async url => {
     const { pathname, searchParams: params } = new URL(url, 'http://host')
@@ -22,6 +23,7 @@ async function openHit(t, hit, answer = page => page) {
       return Response.json({ sessions: [{ ...session }], workspaces: [{ path: '/w', label: 'w', count: 1 }], summary: {}, health: {} })
     }
     requests.push(Object.fromEntries(params))
+    if (state.failing) return Response.json({}, { status: 422 })
     const at = params.get('at')
     const end = at === null ? Math.min(TOTAL, Number(params.get('before') ?? TOTAL)) : Math.min(TOTAL, Math.max(0, Number(at) - 20) + 80)
     const start = Math.max(0, end - 80)
@@ -29,10 +31,12 @@ async function openHit(t, hit, answer = page => page) {
       session,
       entries: Array.from({ length: end - start }, (_, index) => entry(start + index)),
       total: TOTAL, totalEvents: TOTAL, start, end, hasEarlier: start > 0, nextBefore: start || null,
+      readAt: requests.length,
       targetId: at === null ? null : entry(Number(at)).id,
     }))
   })
   t.after(() => panel.unmount())
+  state.failing = Boolean(hit.failing)
   const advance = async ms => {
     t.mock.timers.tick(ms)
     await settle()
@@ -46,6 +50,8 @@ async function openHit(t, hit, answer = page => page) {
   return {
     ...panel,
     requests,
+    session,
+    state,
     advance,
     button,
     async click(label) {
@@ -78,6 +84,9 @@ test('automatic refresh waits at a match and resumes at the end', async t => {
   const p = await openHit(t, response)
   await p.advance(9000)
   assert.equal(p.requests.length, 1)
+  p.session.lastActivityAt = 2
+  await p.advance(1500)
+  assert.equal(p.requests.length, 1)
 
   for (const end of [190, 270, 300]) {
     await p.click('Load later')
@@ -90,15 +99,20 @@ test('automatic refresh waits at a match and resumes at the end', async t => {
   await p.advance(3000)
   assert.equal(p.requests.length, before + 1)
   assert.equal(p.shown().length, 270)
+  assert.equal(p.all('aw-entry--target').length, 1)
+  assert.equal(p.scrolls.length, 1)
 })
 
-test('jump to latest leaves the match', async t => {
+test('jump to latest leaves the match and scrolls to the end', async t => {
   const p = await openHit(t, response)
   await p.click('Jump to latest')
   assert.equal(p.shown()[0], 220)
   assert.equal(p.all('aw-entry--target').length, 0)
   assert.equal(p.button('Load later'), undefined)
   assert.ok(p.button('Refresh'))
+  assert.equal(p.scrolls.length, 2)
+  await p.click('Refresh')
+  assert.equal(p.scrolls.length, 2)
 })
 
 test('a match inside a collapsed entry opens it, without the tool name', async t => {
@@ -136,4 +150,46 @@ test('a title match, or a host without positions, opens the latest entries', asy
     assert.equal(p.shown().at(-1), 299)
     assert.equal(p.scrolls.length, 0)
   })
+})
+
+const withText = (index, value) => page => ({
+  ...page,
+  entries: page.entries.map(item => (item.seq === index ? { ...item, text: value } : item)),
+})
+
+test('a match in a later text block of the message targets that block', async t => {
+  const p = await openHit(
+    t,
+    { field: 'response', seq: 50, snippet: 'entry 50 has a needle', highlights: [{ start: 15, end: 21 }] },
+    page => ({ ...page, entries: page.entries.map(item => (item.seq === 51 ? { ...item, seq: 50, text: 'entry 51 has a needle' } : item)) }),
+  )
+  assert.equal(p.all('aw-entry--target').length, 1)
+  assert.match(text(p.all('aw-entry--target')[0]), /entry 51/)
+  assert.deepEqual(p.marks(), ['needle'])
+})
+
+test('highlights found in the entry are marked when an earlier one is only in the tool name', async t => {
+  const p = await openHit(
+    t,
+    { field: 'tool-call', seq: 100, snippet: 'Bash {"command":"bash -c ls"}', highlights: [{ start: 0, end: 4 }, { start: 17, end: 21 }] },
+    withText(100, 'entry 100 {"command":"bash -c ls"}'),
+  )
+  assert.deepEqual(p.marks(), ['bash'])
+})
+
+test('decomposed accents in the log still match', async t => {
+  const p = await openHit(
+    t,
+    { field: 'response', seq: 50, snippet: 'caf\u00e9', highlights: [{ start: 0, end: 4 }] },
+    withText(50, 'entry 50 cafe\u0301'),
+  )
+  assert.deepEqual(p.marks(), ['caf\u00e9'])
+})
+
+test('retrying a failed open still goes to the match', async t => {
+  const p = await openHit(t, { ...response, failing: true })
+  p.state.failing = false
+  await p.click('Retry transcript')
+  assert.equal(p.requests.at(-1).at, '50')
+  assert.equal(p.all('aw-entry--target').length, 1)
 })
