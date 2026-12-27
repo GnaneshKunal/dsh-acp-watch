@@ -13,7 +13,7 @@ function fakeService(frames, enabled = true) {
   const calls = []
   return {
     calls,
-    capabilities: () => ({ enabled, indexedFields: [], maxLimit: 20 }),
+    capabilities: () => ({ enabled, indexedFields: ['title', 'tool-result'], maxLimit: 20 }),
     async *stream(query, options) {
       calls.push({ query, options })
       yield* frames
@@ -31,8 +31,15 @@ test('search is limited to the watched sessions and reports index progress', asy
     { type: 'matches', items: [hit('a'), hit('outside')] },
     { type: 'done', hasMore: true, complete: false, progress: { state: 'indexing' } },
   ])
-  const result = await searchSessions(service, { query: 'needle', sessionIds: ['a', 'b'] })
-  assert.deepEqual(service.calls[0].query, { query: 'needle', includeSessionIds: ['a', 'b'], limit: 20 })
+  const { signal } = new AbortController()
+  const result = await searchSessions(service, { query: 'needle', sessionIds: ['a', 'b'], signal })
+  assert.equal(service.calls[0].options.signal, signal)
+  assert.deepEqual(service.calls[0].query, {
+    query: 'needle',
+    fields: ['title', 'tool-result'],
+    includeSessionIds: ['a', 'b'],
+    limit: 20,
+  })
   assert.deepEqual(result.items, [
     { id: 'a', field: 'response', snippet: 'a needle here', highlights: [{ start: 2, end: 8 }] },
   ])

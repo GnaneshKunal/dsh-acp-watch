@@ -623,6 +623,11 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
               cache: 'no-store',
               signal: controller.signal,
             })
+            // A host still running an older plugin version has no search route.
+            if (response.status === 404) {
+              if (!controller.signal.aborted) setResult({ ...NO_HITS, query, phase: 'ready' })
+              return
+            }
             const data = await response.json()
             if (!response.ok) throw new Error(data?.error?.message || ('HTTP ' + response.status))
             if (controller.signal.aborted) return
@@ -635,7 +640,11 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
             })
             if (data.indexing && retries-- > 0) timer = setTimeout(run, 2000)
           } catch {
-            if (!controller.signal.aborted) setResult({ ...NO_HITS, query, phase: 'error' })
+            if (controller.signal.aborted) return
+            // A failed retry keeps the hits already shown for this query.
+            setResult(current => (current.query === query && current.phase === 'ready'
+              ? { ...current, indexing: false }
+              : { ...NO_HITS, query, phase: 'error' }))
           }
         }
         timer = setTimeout(run, 250)
@@ -645,7 +654,8 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
         }
       }, [query])
       if (query.length < 2) return NO_HITS
-      return result.query === query ? result : { ...NO_HITS, query, phase: 'loading' }
+      // Keep the previous hits until new ones arrive, so rows do not flicker while typing.
+      return result.query === query ? result : { ...result, phase: 'loading' }
     }
 
     function SessionRow({ session, hit, t, locale, now, onOpen }) {
@@ -942,7 +952,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
             statusFilter !== 'all' ? h('span', null, t('status.' + statusFilter)) : null,
           ),
           h('p', { className: 'aw-origin-legend' }, t('origin.legend')),
-          matched.length === 0
+          matched.length === 0 && transcriptSearch.phase !== 'loading'
             ? h(
                 'div',
                 { className: 'aw-empty' },
