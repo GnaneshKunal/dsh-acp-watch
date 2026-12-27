@@ -96,6 +96,8 @@ window.__ModuleLoader__.load({
         'transcript.tryAgain': 'Retry transcript',
         'transcript.empty': 'This session has no readable messages yet.',
         'transcript.loadEarlier': 'Load earlier',
+        'transcript.loadLater': 'Load later',
+        'transcript.jumpLatest': 'Jump to latest',
         'transcript.newActivity': 'New activity was recorded.',
         'transcript.reload': 'Reload transcript',
         'transcript.truncated': 'This entry is truncated.',
@@ -197,6 +199,8 @@ window.__ModuleLoader__.load({
         'transcript.tryAgain': '重试读取记录',
         'transcript.empty': '此会话尚无可用消息。',
         'transcript.loadEarlier': '加载更早内容',
+        'transcript.loadLater': '加载更晚内容',
+        'transcript.jumpLatest': '跳到最新',
         'transcript.newActivity': '检测到新的活动。',
         'transcript.reload': '重新加载记录',
         'transcript.truncated': '此条目已截断。',
@@ -316,6 +320,8 @@ window.__ModuleLoader__.load({
 .aw-entry--user { padding:10px 12px; border:1px solid var(--dsw-alias-border-l1); border-radius:10px; background:var(--dsw-alias-bg-layer-1); }
 .aw-entry--assistant { border-left-color:var(--dsw-alias-brand-primary); }
 .aw-entry--context, .aw-entry--reasoning, .aw-entry--tool-call, .aw-entry--tool-result { border-left-color:var(--dsw-alias-border-l1); }
+.aw-entry--target { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:6px; border-radius:4px; }
+.aw-entry mark { background:var(--dsw-alias-brand-primary); color:var(--dsw-alias-bg-base); border-radius:3px; }
 .aw-entry-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:5px; color:var(--dsw-alias-label-secondary); font-size:11px; font-weight:600; }
 .aw-entry-name { padding:1px 5px; border-radius:4px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
 .aw-entry-time { margin-left:auto; font-weight:400; }
@@ -601,6 +607,60 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
       return nodes
     }
 
+    /**
+     * Find a search match inside the full entry text. The index stores NFC text
+     * with collapsed whitespace, so the snippet is matched with flexible spaces.
+     * Returns nodes with the match marked and how many snippet parts were found,
+     * or null when no highlighted part is in this entry.
+     */
+    function locateMatch(entryText, hit) {
+      const source = entryText.normalize('NFC')
+      let parts = []
+      let at = 0
+      for (const span of hit.highlights || []) {
+        parts.push({ text: hit.snippet.slice(at, span.start) }, { text: hit.snippet.slice(span.start, span.end), mark: true })
+        at = span.end
+      }
+      if (parts.length === 0) return null
+      // The text before the first highlight tells repeated words apart.
+      parts[0].text = parts[0].text.replace(/^…/, '').trimStart()
+      // The snippet can begin with text this entry lacks, such as a tool name.
+      // Drop leading parts until the rest is found.
+      while (parts.length > 0) {
+        const match = new RegExp(parts
+          .map(part => '(' + part.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+') + ')')
+          .join('')).exec(source)
+        if (match) {
+          return {
+            found: parts.length,
+            nodes: [
+              source.slice(0, match.index),
+              ...parts.map((part, index) => (part.mark ? h('mark', { key: index }, match[index + 1]) : match[index + 1])),
+              source.slice(match.index + match[0].length),
+            ],
+          }
+        }
+        parts = parts.slice(parts[0].mark ? 2 : 1)
+      }
+      return null
+    }
+
+    /**
+     * Pick the entry to open for a search match. The index joins all text blocks
+     * of one message, while the transcript shows an entry for each block.
+     */
+    function findTarget(page, hit) {
+      const first = hit && page.targetId ? page.entries.find(entry => entry.id === page.targetId) : null
+      if (!first) return null
+      let best = { id: first.id, found: 0, nodes: null }
+      for (const entry of page.entries) {
+        if (entry.seq !== first.seq || entry.kind !== first.kind) continue
+        const located = locateMatch(entry.text, hit)
+        if (located && located.found > best.found) best = { id: entry.id, ...located }
+      }
+      return best
+    }
+
     const NO_HITS = { query: '', phase: 'idle', byId: new Map(), hasMore: false, indexing: false }
 
     /** Debounced full-text search. Re-queries for a while when the index is still building. */
@@ -684,7 +744,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
         {
           type: 'button',
           className: 'aw-row',
-          onClick: () => onOpen(session.id),
+          onClick: () => onOpen(session.id, hit),
           'aria-label': rowLabel,
           'data-session-id': session.id,
         },
@@ -1003,7 +1063,8 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
       )
     }
 
-    function TranscriptEntry({ entry, t, locale }) {
+    /** `target` and `targetRef` are set only on the entry a search result opened. */
+    function TranscriptEntry({ entry, target, targetRef, t, locale }) {
       const time = entry.time ? absoluteTime(entry.time, locale) : ''
       const label =
         entry.kind === 'tool-call'
@@ -1027,12 +1088,14 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
         entry.isError ? h('span', { className: 'aw-entry-error' }, t('badge.error')) : null,
         time ? h('span', { className: 'aw-entry-time', title: time }, time) : null,
       )
-      const body = h('pre', { className: 'aw-pre' }, entry.text)
+      const content = target?.nodes ?? entry.text
+      const className = 'aw-entry aw-entry--' + entry.kind + (target ? ' aw-entry--target' : '')
+      const body = h('pre', { className: 'aw-pre' }, content)
       const truncated = entry.truncated ? h('p', { className: 'aw-truncated' }, t('transcript.truncated')) : null
       if (entry.kind === 'context' || entry.kind === 'reasoning' || entry.kind === 'tool-call' || entry.kind === 'tool-result') {
         return h(
           'details',
-          { className: 'aw-entry aw-entry--' + entry.kind, 'data-kind': entry.kind },
+          { className, 'data-kind': entry.kind, ref: targetRef, open: target ? true : undefined },
           h('summary', null, head),
           body,
           truncated,
@@ -1040,20 +1103,39 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
       }
       return h(
         'article',
-        { className: 'aw-entry aw-entry--' + entry.kind, 'data-kind': entry.kind },
+        { className, 'data-kind': entry.kind, ref: targetRef },
         head,
         entry.kind === 'user' || entry.kind === 'assistant'
-          ? h('div', { className: 'aw-text' }, entry.text)
+          ? h('div', { className: 'aw-text' }, content)
           : body,
         truncated,
       )
     }
 
-    function SessionDetail({ session, t, locale, onBack }) {
+    /** Join a page onto the entries already shown, by transcript position. */
+    function joinPages(current, data) {
+      const byPosition = new Map()
+      current.entries.forEach((entry, index) => byPosition.set(current.start + index, entry))
+      data.entries.forEach((entry, index) => byPosition.set(data.start + index, entry))
+      const positions = [...byPosition.keys()].sort((left, right) => left - right)
+      const start = positions.length > 0 ? positions[0] : data.start
+      return {
+        entries: positions.map(position => byPosition.get(position)),
+        start,
+        hasEarlier: start > 0,
+        nextBefore: start > 0 ? start : null,
+      }
+    }
+
+    /** `match` is the search hit that opened this session, if any. */
+    function SessionDetail({ session, match, t, locale, onBack }) {
       const [page, setPage] = useState({ phase: 'loading', entries: [], total: 0, hasEarlier: false, nextBefore: null })
       const [error, setError] = useState(null)
       const [loadingEarlier, setLoadingEarlier] = useState(false)
       const [loadingLatest, setLoadingLatest] = useState(false)
+      const [loadingLater, setLoadingLater] = useState(false)
+      const targetRef = useRef(null)
+      const endRef = useRef(null)
       const requestId = useRef(0)
       const controller = useRef(null)
       const latestRequestRef = useRef(null)
@@ -1061,9 +1143,13 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
       const loadedActivity = page.activityAt
       const hasNewActivity = Number.isFinite(session.lastActivityAt) && Number.isFinite(loadedActivity) && session.lastActivityAt > loadedActivity
 
-      function transcriptUrl(before) {
+      function transcriptUrl(before, mode) {
         const params = new URLSearchParams({ id: session.id, limit: '80' })
         if (before !== null && before !== undefined) params.set('before', String(before))
+        if (mode === 'match') {
+          params.set('at', String(match.seq))
+          params.set('field', match.field)
+        }
         return API + '/session?' + params.toString()
       }
 
@@ -1073,9 +1159,10 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
         const local = new AbortController()
         controller.current = local
         if (mode === 'older') setLoadingEarlier(true)
-        else if (mode === 'latest') setLoadingLatest(true)
+        else if (mode === 'later') setLoadingLater(true)
+        else if (mode === 'latest' || mode === 'jump') setLoadingLatest(true)
         try {
-          const response = await fetch(transcriptUrl(before), {
+          const response = await fetch(transcriptUrl(before, mode), {
             method: 'GET',
             headers: { accept: 'application/json' },
             credentials: 'same-origin',
@@ -1097,6 +1184,16 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
               nextBefore: data.nextBefore,
               start: data.start,
               end: current.end ?? data.end,
+            }))
+          } else if (mode === 'later') {
+            setPage(current => ({
+              ...current,
+              ...joinPages(current, data),
+              total: data.total,
+              totalEvents: data.totalEvents,
+              end: data.end,
+              detached: data.end < data.total,
+              activityAt: freshActivityAt,
             }))
           } else if (mode === 'auto') {
             // Silent refresh: merge the fresh latest page over what is shown.
@@ -1121,18 +1218,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
               // More than a page of new entries arrived since the last load.
               // The shown window no longer joins up, so take the latest page.
               if (data.start > currentEnd) return fresh
-              const byPosition = new Map()
-              current.entries.forEach((entry, index) => byPosition.set(current.start + index, entry))
-              data.entries.forEach((entry, index) => byPosition.set(data.start + index, entry))
-              const positions = [...byPosition.keys()].sort((left, right) => left - right)
-              const mergedStart = positions.length > 0 ? positions[0] : data.start
-              return {
-                ...fresh,
-                entries: positions.map(position => byPosition.get(position)),
-                start: mergedStart,
-                hasEarlier: mergedStart > 0,
-                nextBefore: mergedStart > 0 ? mergedStart : null,
-              }
+              return { ...fresh, ...joinPages(current, data), targetId: current.targetId }
             })
           } else {
             setPage({
@@ -1145,6 +1231,11 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
               start: data.start,
               end: data.end,
               activityAt: freshActivityAt,
+              targetId: data.targetId,
+              // Later entries exist below this page. Automatic refresh waits,
+              // because it would replace what the reader is looking at.
+              detached: data.end < data.total,
+              jumpedAt: mode === 'jump' ? data.readAt : null,
             })
           }
           setError(null)
@@ -1158,6 +1249,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
         } finally {
           if (id === requestId.current) {
             setLoadingEarlier(false)
+            setLoadingLater(false)
             setLoadingLatest(false)
           }
         }
@@ -1166,7 +1258,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
       useEffect(() => {
         setError(null)
         setPage({ phase: 'loading', entries: [], total: 0, hasEarlier: false, nextBefore: null })
-        void requestTranscript(null, 'latest')
+        void requestTranscript(null, match ? 'match' : 'latest')
         return () => {
           requestId.current += 1
           if (controller.current) controller.current.abort()
@@ -1177,9 +1269,22 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
       }, [session.id])
 
       useEffect(() => {
+        const entry = page.targetId ? targetRef.current : null
+        if (!entry) return
+        const mark = entry.querySelector('mark')
+        if (mark) mark.scrollIntoView({ block: 'center' })
+        else entry.scrollIntoView({ block: 'start' })
+      }, [page.targetId])
+
+      useEffect(() => {
+        if (page.jumpedAt) endRef.current?.scrollIntoView({ block: 'end' })
+      }, [page.jumpedAt])
+
+      useEffect(() => {
         latestRequestRef.current = requestTranscript
         detailStateRef.current = {
           phase: page.phase,
+          detached: page.detached,
           loadingLatest,
           loadingEarlier,
           isLive: Boolean(session.live || session.turnOpen || session.state === 'running'),
@@ -1190,7 +1295,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
       // When it passes the activity time of the loaded transcript, refresh
       // silently instead of asking the user to reload.
       useEffect(() => {
-        if (!hasNewActivity || page.phase !== 'ready' || loadingLatest || loadingEarlier) return
+        if (!hasNewActivity || page.detached || page.phase !== 'ready' || loadingLatest || loadingEarlier) return
         void requestTranscript(null, 'auto')
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [session.lastActivityAt])
@@ -1201,7 +1306,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
         const timer = setInterval(() => {
           if (document.hidden) return
           const state = detailStateRef.current
-          if (!state || !state.isLive || state.phase !== 'ready' || state.loadingLatest || state.loadingEarlier) return
+          if (!state || !state.isLive || state.detached || state.phase !== 'ready' || state.loadingLatest || state.loadingEarlier) return
           if (typeof latestRequestRef.current === 'function') void latestRequestRef.current(null, 'auto')
         }, 3000)
         return () => clearInterval(timer)
@@ -1215,6 +1320,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
 
       const hasOlder = page.hasEarlier && page.nextBefore !== null
       const pageCount = page.total || 0
+      const target = findTarget(page, match)
       return h(
         'div',
         { 'data-acp-watch': 'detail' },
@@ -1228,9 +1334,9 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
               type: 'button',
               className: 'aw-btn',
               disabled: loadingLatest,
-              onClick: () => void requestTranscript(null, 'latest'),
+              onClick: () => void requestTranscript(null, page.detached ? 'jump' : 'latest'),
             },
-            loadingLatest ? t('page.refreshing') : t('page.refresh'),
+            loadingLatest ? t('page.refreshing') : page.detached ? t('transcript.jumpLatest') : t('page.refresh'),
           ),
         ),
         h(
@@ -1299,7 +1405,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
                 error ? h('p', { className: 'aw-statecard-detail' }, error) : null,
                 h(
                   'button',
-                  { type: 'button', className: 'aw-btn', onClick: () => void requestTranscript(null, 'latest') },
+                  { type: 'button', className: 'aw-btn', onClick: () => void requestTranscript(null, match ? 'match' : 'latest') },
                   t('transcript.tryAgain'),
                 ),
               )
@@ -1326,8 +1432,31 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
           error && page.entries.length > 0
             ? h('div', { className: 'aw-banner aw-banner--error', role: 'alert' }, h('span', { className: 'aw-banner-icon', 'aria-hidden': true }, '!'), h('span', null, t('transcript.error')))
             : null,
-          page.entries.map(entry => h(TranscriptEntry, { key: entry.id, entry, t, locale })),
+          page.entries.map(entry => h(TranscriptEntry, {
+            key: entry.id,
+            entry,
+            ...(target && entry.id === target.id ? { target, targetRef } : {}),
+            t,
+            locale,
+          })),
+          page.detached && page.phase === 'ready'
+            ? h(
+                'div',
+                { className: 'aw-transcript-actions' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'aw-btn',
+                    disabled: loadingLater,
+                    onClick: () => void requestTranscript(page.end + 80, 'later'),
+                  },
+                  loadingLater ? t('transcript.loading') : t('transcript.loadLater'),
+                ),
+              )
+            : null,
           loadingEarlier ? h('div', { className: 'aw-transcript-empty' }, h(Spinner), ' ', t('transcript.loading')) : null,
+          h('div', { ref: endRef }),
         ),
       )
     }
@@ -1335,6 +1464,12 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
     function MainPanel({ t, getLocaleId, onRefresh }) {
       const watchState = useSyncExternalStore(store.subscribe, store.getSnapshot)
       const [selectedId, setSelectedId] = useState(null)
+      const [openedHit, setOpenedHit] = useState(null)
+      function openSession(id, hit) {
+        // A title match has no message to open at.
+        setOpenedHit(hit && hit.field !== 'title' && Number.isInteger(hit.seq) ? hit : null)
+        setSelectedId(id)
+      }
       const snapshot = watchState.snapshot
       const selected = selectedId ? snapshot?.sessions?.find(session => session.id === selectedId) : null
       const locale = getLocaleId()
@@ -1344,7 +1479,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
 
       let detail = null
       if (selectedId && selected) {
-        detail = h(SessionDetail, { session: selected, t, locale, onBack: () => setSelectedId(null) })
+        detail = h(SessionDetail, { session: selected, match: openedHit, t, locale, onBack: () => setSelectedId(null) })
       } else if (selectedId && snapshot) {
         detail = h(
           'div',
@@ -1375,7 +1510,7 @@ details.aw-entry > summary .aw-entry-head { display:inline-flex; margin:0; }
           snapshot,
           error: watchState.error,
           phase: watchState.phase,
-          onOpen: setSelectedId,
+          onOpen: openSession,
           }),
         ),
         selectedId !== null

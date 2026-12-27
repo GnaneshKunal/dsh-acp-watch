@@ -7,7 +7,7 @@ last activity, and a matching ACP child process when one exists.
 
 Open **ACP sessions** at the sidebar foot. Choose a row to read its transcript.
 Search matches titles, ids, workspaces and, on DSH 0.4.0-alpha.2 and later,
-transcript text. The panel reads the session log through DSH's session query service. It never
+transcript text. A transcript match opens at the matching message. The panel reads the session log through DSH's session query service. It never
 edits, renames, archives, or deletes a session.
 
 ## State labels
