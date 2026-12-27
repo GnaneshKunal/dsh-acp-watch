@@ -8,7 +8,7 @@ const events = [
     type: 'user/message',
     seq: 1,
     time: 2,
-    data: { message: { content: [{ type: 'text', text: 'Hello there' }, { type: 'image' }] } },
+    data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello there' }, { type: 'image' }] },
   },
   {
     type: 'assistant/message',
@@ -21,7 +21,7 @@ const events = [
     type: 'tool/result',
     seq: 4,
     time: 5,
-    data: { message: { content: [{ type: 'text', text: 'ok' }], isError: false }, callId: 'c1' },
+    data: { message: { content: [{ type: 'text', text: 'ok' }], isError: false, toolCallId: 'c1' } },
   },
   { type: 'assistant/attempt', seq: 5, time: 6, data: { stream: [] } },
   { type: 'system/message', seq: 6, time: 7, data: { message: { content: [{ type: 'text', text: 'system' }] } } },
@@ -44,6 +44,7 @@ test('transcript entries keep messages, reasoning, and tools in event order', ()
   assert.equal(entries[4].text, '{"cmd":"ls"}')
   assert.equal(entries[5].text, 'ok')
   assert.equal(entries[5].isError, false)
+  assert.equal(entries[5].name, 'Bash')
 })
 
 test('transcript paging returns a bounded window and earlier cursor', () => {
@@ -63,10 +64,18 @@ test('transcript paging returns a bounded window and earlier cursor', () => {
 
 test('long content is clipped explicitly and malformed events are ignored', () => {
   const clipped = transcriptEntries([
-    { type: 'user/message', seq: 1, time: 1, data: { message: { content: [{ type: 'text', text: 'abcdefghij' }] } } },
+    { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: 'abcdefghij' }] } },
   ], { maxText: 5 })
   assert.equal(clipped.length, 1)
   assert.equal(clipped[0].text, 'abcde…')
   assert.equal(clipped[0].truncated, true)
   assert.deepEqual(transcriptEntries([null, {}, { type: 'user/message', data: {} }]), [])
+})
+
+test('injected user-role messages are labelled as context, not as the user', () => {
+  const entries = transcriptEntries([
+    { type: 'user/message', seq: 1, time: 1, data: { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'cwd: /x' }] } },
+    { type: 'user/message', seq: 2, time: 2, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] } },
+  ])
+  assert.deepEqual(entries.map(entry => [entry.kind, entry.name]), [['context', 'runtime-context'], ['user', undefined]])
 })

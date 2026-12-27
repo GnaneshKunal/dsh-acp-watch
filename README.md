@@ -18,10 +18,16 @@ a row to read its transcript.
 - Reads transcripts through `sessionQuery.readSession`. Pages can be loaded
   earlier. An open transcript refreshes automatically when new activity
   arrives, and polls on a short cycle while the session is live.
+- Searches transcript text on DSH 0.4.0-alpha.2 and later, through DSH's own
+  full-text index (`ctx.sessionSearch`). Matching rows show a highlighted
+  excerpt. On older releases, or when the index is disabled, the search box
+  matches title, id, and workspace only.
+- Labels context that DSH injects as user messages (instructions, runtime
+  facts, notices) as **Injected context**, apart from what the user typed.
 - Handles missing files, an unreachable bridge endpoint, corrupt projection
   metadata, and unmatched processes as warnings instead of errors.
 - Never writes to the session store and never reads the bridge token file.
-  Both HTTP routes keep the normal GUI authentication requirement.
+  All HTTP routes keep the normal GUI authentication requirement.
 
 ## Install and use
 
@@ -91,12 +97,14 @@ elapsed time, so multi-connection concurrency can remain ambiguous.
 
 ## Routes
 
-Both routes require the GUI's normal authenticated Web session:
+All routes require the GUI's normal authenticated Web session:
 
 - `GET /api/acp-watch/snapshot` - current summary and rows. Add `refresh=1` to
   force a host refresh before responding.
 - `GET /api/acp-watch/session?id=<id>&before=<index>&limit=<n>` - one transcript
   page. `before` is the opaque cursor from the previous page.
+- `GET /api/acp-watch/search?q=<text>` - up to 50 watched sessions whose text
+  matches, with one excerpt each. `available` is `false` without a search index.
 
 ## Development
 
@@ -107,8 +115,9 @@ npm run check
 
 ## Known limits
 
-- The native sidebar session tree and sidebar search do not ingest external
-  sessions. The plugin panel shows them; it does not alter the native index.
+- The plugin does not add external sessions to the native sidebar session tree.
+- Transcript search covers what DSH indexes: titles, prompts, responses,
+  thinking, and tool calls. Tool results are not indexed by default.
 - Transcripts summarize messages, reasoning, tool calls, and tool results.
   Images and files appear as text placeholders.
 - Projection metadata is a fast title cache. If it is corrupt, the plugin skips
