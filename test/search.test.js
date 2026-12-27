@@ -41,7 +41,7 @@ test('search is limited to the watched sessions and reports index progress', asy
     limit: 20,
   })
   assert.deepEqual(result.items, [
-    { id: 'a', field: 'response', snippet: 'a needle here', highlights: [{ start: 2, end: 8 }] },
+    { id: 'a', field: 'response', seq: 3, snippet: 'a needle here', highlights: [{ start: 2, end: 8 }] },
   ])
   assert.equal(result.available, true)
   assert.equal(result.hasMore, true)

@@ -82,6 +82,10 @@ export function apply(ctx, rawConfig = {}) {
       if (url.searchParams.has('before') && before === undefined) {
         return responseJson(errorBody('acp-watch/invalid-before', 'The transcript cursor is invalid.'), 400)
       }
+      const at = integerParam(url.searchParams.get('at'), undefined, 0, Number.MAX_SAFE_INTEGER)
+      if (url.searchParams.has('at') && at === undefined) {
+        return responseJson(errorBody('acp-watch/invalid-at', 'The transcript position is invalid.'), 400)
+      }
       const limit = integerParam(url.searchParams.get('limit'), watch.config.transcriptPageSize, 1, 200)
       if (limit === undefined) {
         return responseJson(errorBody('acp-watch/invalid-limit', 'The transcript page size is invalid.'), 400)
@@ -94,7 +98,12 @@ export function apply(ctx, rawConfig = {}) {
           return responseJson(errorBody('acp-watch/session-not-found', 'That session is not in the watched set.'), 404)
         }
         const snapshot = await ctx.sessionQuery.readSession(id)
-        const page = buildTranscriptPage(snapshot.events, { before, limit })
+        const page = buildTranscriptPage(snapshot.events, {
+          before,
+          limit,
+          at,
+          field: url.searchParams.get('field') ?? '',
+        })
         watch.clearLogOnce('transcript:' + id)
         return responseJson({
           version: 1,

@@ -16,6 +16,7 @@ function createRenderer() {
   let tree = null
   let busy = false
   let dirty = false
+  const scrolls = []
 
   const changed = (before, after) => !before || !after || after.some((value, index) => !Object.is(value, before[index]))
   const slot = create => {
@@ -68,6 +69,29 @@ function createRenderer() {
     return node.type === Fragment ? children : [{ type: node.type, props: node.props, children }]
   }
 
+  // Refs get just enough of an element to record where the panel scrolled.
+  function attachRefs(node) {
+    if (typeof node === 'string') return
+    if (node.props.ref) {
+      const element = found => ({ scrollIntoView: () => scrolls.push(found), querySelector: tag => {
+        const child = find(found, tag)
+        return child ? element(child) : null
+      } })
+      node.props.ref.current = element(node)
+    }
+    node.children.forEach(attachRefs)
+  }
+
+  function find(node, tag) {
+    if (typeof node === 'string') return undefined
+    if (node.type === tag) return node
+    for (const child of node.children) {
+      const found = find(child, tag)
+      if (found) return found
+    }
+    return undefined
+  }
+
   function update() {
     dirty = true
     if (busy || !root) return
@@ -83,6 +107,7 @@ function createRenderer() {
         for (const cell of cells) cell.cleanup?.()
         instances.delete(id)
       }
+      attachRefs(tree)
       for (const { cell } of pendingEffects) cell.cleanup?.()
       for (const { cell, run } of pendingEffects) cell.cleanup = run()
     }
@@ -98,6 +123,7 @@ function createRenderer() {
       instances = new Map()
     },
     tree: () => tree,
+    scrolls,
   }
 }
 
@@ -142,6 +168,7 @@ export async function mountPanel(fetchImpl) {
   }
   return {
     all,
+    scrolls: renderer.scrolls,
     type(value) { all('aw-search')[0].props.onChange({ target: { value } }) },
     unmount() {
       renderer.unmount()

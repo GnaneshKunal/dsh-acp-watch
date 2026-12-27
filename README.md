@@ -20,7 +20,8 @@ a row to read its transcript.
   arrives, and polls on a short cycle while the session is live.
 - Searches transcript text on DSH 0.4.0-alpha.2 and later, through DSH's own
   full-text index (`ctx.sessionSearch`). Matching rows show a highlighted
-  excerpt. On older releases, or when the index is disabled, the search box
+  excerpt, and open the transcript at the matching message. Automatic refresh
+  waits there until you load the later entries or jump to the latest. On older releases, or when the index is disabled, the search box
   matches title, id, and workspace only.
 - Labels context that DSH injects as user messages (instructions, runtime
   facts, notices) as **Injected context**, apart from what the user typed.
@@ -102,7 +103,9 @@ All routes require the GUI's normal authenticated Web session:
 - `GET /api/acp-watch/snapshot` - current summary and rows. Add `refresh=1` to
   force a host refresh before responding.
 - `GET /api/acp-watch/session?id=<id>&before=<index>&limit=<n>` - one transcript
-  page. `before` is the opaque cursor from the previous page.
+  page. `before` is the opaque cursor from the previous page. Use
+  `at=<seq>&field=<field>` from a search result instead to get the page around
+  that match; `targetId` names the matching entry.
 - `GET /api/acp-watch/search?q=<text>` - up to 50 watched sessions whose text
   matches, with one excerpt each. `available` is `false` without a search index.
 

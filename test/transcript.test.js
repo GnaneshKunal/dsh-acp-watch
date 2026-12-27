@@ -79,3 +79,25 @@ test('injected user-role messages are labelled as context, not as the user', () 
   ])
   assert.deepEqual(entries.map(entry => [entry.kind, entry.name]), [['context', 'runtime-context'], ['user', undefined]])
 })
+
+test('a page around a search match holds the matching entry', () => {
+  const log = Array.from({ length: 100 }, (_, index) => ({
+    type: 'assistant/message',
+    seq: index * 2,
+    time: 1,
+    data: { message: { content: [{ type: 'reasoning', text: 'r' + index }, { type: 'text', text: 'a' + index }] } },
+  }))
+  const target = page => page.entries.find(entry => entry.id === page.targetId)
+  const middle = buildTranscriptPage(log, { limit: 20, at: 100, field: 'response' })
+  assert.deepEqual([target(middle).kind, target(middle).text], ['assistant', 'a50'])
+  assert.deepEqual([middle.start, middle.end, middle.total], [96, 116, 200])
+  assert.equal(target(buildTranscriptPage(log, { limit: 20, at: 100, field: 'thinking' })).text, 'r50')
+
+  const first = buildTranscriptPage(log, { limit: 20, at: 0, field: 'response' })
+  assert.deepEqual([first.start, first.end, target(first).text], [0, 20, 'a0'])
+  const last = buildTranscriptPage(log, { limit: 20, at: 198, field: 'response' })
+  assert.deepEqual([last.start, last.end, target(last).text], [180, 200, 'a99'])
+
+  const missing = buildTranscriptPage(log, { limit: 20, at: 101, field: 'response' })
+  assert.deepEqual([missing.targetId, missing.end], [null, 200])
+})
